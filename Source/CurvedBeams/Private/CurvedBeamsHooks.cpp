@@ -2,15 +2,22 @@
 
 #include "CurvedBeams.h"
 #include "CurvedBeamBuildMode.h"
+#include "CurvedBeamsConfig.h"
+#include "CurvedBeamsHints.h"
+#include "Equipment/FGBuildGun.h"
+#include "Equipment/FGBuildGunBuild.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/Actor.h"
 #include "Hologram/FGHologram.h"
 #include "Hologram/FGBuildableHologram.h"
 #include "Hologram/FGBeamHologram.h"
 #include "Patching/NativeHookManager.h"
+#include "Hologram/FGHologramBuildModeDescriptor.h"
+#include "UObject/UObjectGlobals.h"
 
 const FVector FCurvedBeamsHooks::BeamLocalAxis = FVector::ForwardVector;
-float FCurvedBeamsHooks::SegmentLength = 200.f;
 TMap<TWeakObjectPtr<AActor>, FCurvedBeamsHooks::FCurveState> FCurvedBeamsHooks::States;
+TMap<TWeakObjectPtr<AActor>, FCurvedBeamsHooks::FPlayerChoices> FCurvedBeamsHooks::Choices;
 
 namespace
 {
@@ -24,12 +31,33 @@ namespace
 // State
 // ---------------------------------------------------------------------------------------------------------------------
 
+TSubclassOf<UFGHologramBuildModeDescriptor> FCurvedBeamsHooks::GetCurveModeClass()
+{
+	static TSubclassOf<UFGHologramBuildModeDescriptor> CurveMode;
+	if (!CurveMode)
+	{
+		static const TCHAR* VanillaCurvePath =
+			TEXT("/Game/FactoryGame/Buildable/Factory/-Shared/BuildGunModes/BuildMode_Curve.BuildMode_Curve_C");
+		CurveMode = LoadClass<UFGHologramBuildModeDescriptor>(nullptr, VanillaCurvePath);
+		if (CurveMode)
+		{
+			CurveMode->AddToRoot();
+		}
+		else
+		{
+			UE_LOG(LogCurvedBeams, Warning, TEXT("Vanilla Curve build mode not found, using the mod's own"));
+			CurveMode = UCurvedBeamBuildMode::StaticClass();
+		}
+	}
+	return CurveMode;
+}
+
 bool FCurvedBeamsHooks::IsCurveMode(const AFGHologram* Hologram)
 {
 	return Hologram
 		&& Hologram->IsA<AFGBeamHologram>()
 		&& Hologram->GetParentHologram() == nullptr
-		&& Hologram->IsCurrentBuildMode(UCurvedBeamBuildMode::StaticClass());
+		&& Hologram->IsCurrentBuildMode(GetCurveModeClass());
 }
 
 FCurvedBeamsHooks::FCurveState& FCurvedBeamsHooks::GetOrAddState(AFGBeamHologram* Hologram)
@@ -55,6 +83,37 @@ FCurvedBeamsHooks::FCurveState* FCurvedBeamsHooks::FindActiveCurve(const AFGHolo
 	return (State && State->Step != ECurveStep::ChoosingStart) ? State : nullptr;
 }
 
+FCurvedBeamsHooks::FPlayerChoices& FCurvedBeamsHooks::GetChoices(const AFGHologram* Hologram)
+{
+	for (auto It = Choices.CreateIterator(); It; ++It)
+	{
+		if (!It->Key.IsValid())
+		{
+			It.RemoveCurrent();
+		}
+	}
+	// Keyed by the player building (null key if unknown: still works, shared)
+	return Choices.FindOrAdd(StateKey(Hologram ? Hologram->GetConstructionInstigator() : nullptr));
+}
+
+bool FCurvedBeamsHooks::IsSpinnable(const AFGHologram* Hologram)
+{
+	return Hologram
+		&& IsCurveMode(Hologram)
+		&& Hologram->GetParentHologram() == nullptr
+		&& FindActiveCurve(Hologram) == nullptr;
+}
+
+void FCurvedBeamsHooks::ApplySpin(AFGHologram* Hologram)
+{
+	const double SpinDegrees = GetChoices(Hologram).SpinDegrees;
+	if (SpinDegrees != 0.0)
+	{
+		const FQuat Spin(BeamLocalAxis, FMath::DegreesToRadians(SpinDegrees));
+		Hologram->SetActorRotation(Hologram->GetActorQuat() * Spin);
+	}
+}
+
 void FCurvedBeamsHooks::ResetCurve(AFGHologram* Hologram)
 {
 	if (FCurveState* State = States.Find(StateKey(Hologram)))
@@ -62,6 +121,7 @@ void FCurvedBeamsHooks::ResetCurve(AFGHologram* Hologram)
 		State->Step = ECurveStep::ChoosingStart;
 		DeactivateChildren(*State, 0);
 	}
+	FCurvedBeamsHints::SetScrollHint(Hologram, ECurvedBeamsScrollHint::Vanilla);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -220,7 +280,7 @@ void FCurvedBeamsHooks::ComputeSegments(const FTransform& Start, const FVector& 
 
 void FCurvedBeamsHooks::LayCurve(AFGBeamHologram* Hologram, FCurveState& State)
 {
-	const float SegLen = FMath::Min(SegmentLength, GetBeamMaxLength(Hologram));
+	const float SegLen = FMath::Min(GetChoices(Hologram).SegmentLength, GetBeamMaxLength(Hologram));
 
 	TArray<FSegment> Segments;
 	ComputeSegments(GetShapedStart(State), State.End, GetBeamSize(Hologram), SegLen, Segments);
@@ -324,7 +384,7 @@ void FCurvedBeamsHooks::Register()
 		{
 			if (Self && Self->GetParentHologram() == nullptr)
 			{
-				OutModes.AddUnique(UCurvedBeamBuildMode::StaticClass());
+				OutModes.AddUnique(GetCurveModeClass());
 			}
 		});
 
@@ -341,11 +401,13 @@ void FCurvedBeamsHooks::Register()
 			{
 			case ECurveStep::ChoosingStart:
 				StartCurve(State, Self->GetActorTransform());
+				FCurvedBeamsHints::SetScrollHint(Self, ECurvedBeamsScrollHint::SegmentLength);
 				Scope.Override(false);
 				break;
 			case ECurveStep::ChoosingEnd:
 				LockEnd(State);
 				LayCurve(Self, State);
+				FCurvedBeamsHints::SetScrollHint(Self, ECurvedBeamsScrollHint::ArcRadius);
 				Scope.Override(false);
 				break;
 			case ECurveStep::ShapingCurve:
@@ -373,6 +435,16 @@ void FCurvedBeamsHooks::Register()
 	SUBSCRIBE_METHOD_VIRTUAL(AFGBeamHologram::TrySnapToActor, Sample,
 		[](auto& Scope, AFGBeamHologram* Self, const FHitResult& Hit)
 		{
+			if (IsSpinnable(Self))
+			{
+				const bool bStartSnapped = Scope(Self, Hit);
+				if (bStartSnapped)
+				{
+					ApplySpin(Self);
+				}
+				Scope.Override(bStartSnapped);
+				return;
+			}
 			FCurveState* State = FindActiveCurve(Self);
 			if (!State)
 			{
@@ -395,6 +467,12 @@ void FCurvedBeamsHooks::Register()
 	SUBSCRIBE_METHOD_VIRTUAL(AFGBeamHologram::SetHologramLocationAndRotation, Sample,
 		[](auto& Scope, AFGBeamHologram* Self, const FHitResult& Hit)
 		{
+			if (IsSpinnable(Self))
+			{
+				Scope(Self, Hit);
+				ApplySpin(Self);
+				return;
+			}
 			FCurveState* State = FindActiveCurve(Self);
 			if (!State)
 			{
@@ -412,10 +490,25 @@ void FCurvedBeamsHooks::Register()
 			LayCurve(Self, *State);
 		});
 
-	// Scroll wheel: segment length while choosing the end, angle of both ends once it is locked
+	// Scroll wheel: spin before placing (Curve mode), segment length while choosing the end,
+	// angle of both ends once it is locked
 	SUBSCRIBE_METHOD_VIRTUAL(AFGBuildableHologram::ScrollRotate, Sample,
 		[](auto& Scope, AFGBuildableHologram* Self, int32 Delta, int32 Step)
 		{
+			if (Delta != 0 && IsSpinnable(Self))
+			{
+				// A remote player's scroll comes with that player's own step (see Server_Scroll below),
+				// so the beam built by the server matches the preview whatever the server's own setting
+				const APawn* Instigator = Self->GetConstructionInstigator();
+				const bool bFromRemotePlayer = Self->HasAuthority() && Instigator && !Instigator->IsLocallyControlled();
+				const double Degrees = bFromRemotePlayer
+					? static_cast<double>(Delta)
+					: FMath::Sign(Delta) * static_cast<double>(UCurvedBeamsConfig::GetRotationStepDegrees(Self));
+				FPlayerChoices& PlayerChoices = GetChoices(Self);
+				PlayerChoices.SpinDegrees = FMath::Fmod(PlayerChoices.SpinDegrees + Degrees + 360.0, 360.0);
+				Scope.Cancel();
+				return;
+			}
 			FCurveState* State = FindActiveCurve(Self);
 			if (!State || Delta == 0)
 			{
@@ -428,9 +521,31 @@ void FCurvedBeamsHooks::Register()
 			}
 			else
 			{
+				float& SegmentLength = GetChoices(Self).SegmentLength;
 				SegmentLength = FMath::Clamp(SegmentLength + FMath::Sign(Delta) * SegmentLengthStep, MinSegmentLength, MaxSegmentLength);
 			}
 			Scope.Cancel();
+		});
+
+	// Multiplayer: a client sends its scroll to the server with its own rotation step in it,
+	// since the server's setting may differ (only while a beam can be spun)
+	SUBSCRIBE_METHOD(AFGBuildGun::Server_Scroll,
+		[](auto& Scope, AFGBuildGun* Self, int32 Delta)
+		{
+			if (Delta == 0 || Self->HasAuthority())
+			{
+				return;
+			}
+			const UFGBuildGunStateBuild* BuildState = Cast<UFGBuildGunStateBuild>(Self->GetBuildGunStateFor(EBuildGunState::BGS_BUILD));
+			if (!BuildState || Self->GetCurrentState() != BuildState)
+			{
+				return;
+			}
+			const AFGHologram* Hologram = BuildState->GetHologram();
+			if (Hologram && IsSpinnable(Hologram))
+			{
+				Scope(Self, FMath::Sign(Delta) * UCurvedBeamsConfig::GetRotationStepDegrees(Hologram));
+			}
 		});
 
 	// Switching build mode or building: start over.

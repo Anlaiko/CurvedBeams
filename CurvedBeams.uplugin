@@ -1,8 +1,8 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "1.0.0",
-	"SemVersion": "1.0.0",
+	"Version": 2,
+	"VersionName": "1.1.0",
+	"SemVersion": "1.1.0",
 	"GameVersion": ">=523335",
 	"FriendlyName": "Curved Beams",
 	"Description": "Adds a Curve build mode to every beam: place a smooth arc of beams in 3 clicks (start, end, bend with the scroll wheel). No new building.",

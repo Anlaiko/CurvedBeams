@@ -12,8 +12,9 @@ class AFGBeamHologram;
  * No new building: the curve is a series of vanilla beams (child holograms) laid along a circular arc.
  *
  * Placement:
- *  1st click  fixes the start (vanilla placement and snapping). Scroll: segment length.
- *  2nd click  fixes the end (vanilla placement and snapping).  Scroll: angle of both ends.
+ *  before     vanilla placement and snapping. Scroll: spin the beam on its own axis (also in the other build modes).
+ *  1st click  fixes the start. Scroll: segment length.
+ *  2nd click  fixes the end (vanilla placement and snapping). Scroll: angle of both ends.
  *  3rd click  builds.
  *
  * Named FCurvedBeamsHooks because Config/AccessTransformers.ini makes it a friend of AFGBeamHologram
@@ -67,17 +68,32 @@ private:
 	static constexpr double AngleStepDegrees = 5.0;
 	static constexpr double MaxAngleDegrees = 170.0;
 
-	/** Segment length chosen with the scroll wheel, kept between curves. */
-	static float SegmentLength;
+	/** What each player chose with the scroll wheel, kept between beams (one entry per player on a server). */
+	struct FPlayerChoices
+	{
+		/** Segment length of curves. */
+		float SegmentLength = 200.f;
+		/** Before placing a beam in Curve mode: spin around its own axis. */
+		double SpinDegrees = 0.0;
+	};
 
 	static TMap<TWeakObjectPtr<AActor>, FCurveState> States;
+	static TMap<TWeakObjectPtr<AActor>, FPlayerChoices> Choices;
+
+	static FPlayerChoices& GetChoices(const AFGHologram* Hologram);
 
 	// State
+	/** The game's own "Curve" build mode (conveyors), already translated; the mod's own class if it cannot be loaded. */
+	static TSubclassOf<class UFGHologramBuildModeDescriptor> GetCurveModeClass();
 	static bool IsCurveMode(const AFGHologram* Hologram);
 	static FCurveState& GetOrAddState(AFGBeamHologram* Hologram);
 	/** State of a curve past its 1st click, or null. */
 	static FCurveState* FindActiveCurve(const AFGHologram* Hologram);
 	static void ResetCurve(AFGHologram* Hologram);
+	/** A beam placed by the vanilla code (any build mode, or a curve before its 1st click): it can spin on its own axis. */
+	static bool IsSpinnable(const AFGHologram* Hologram);
+	/** Spins the vanilla-placed beam around its own axis. */
+	static void ApplySpin(AFGHologram* Hologram);
 
 	// Steps
 	static void StartCurve(FCurveState& State, const FTransform& Start);
